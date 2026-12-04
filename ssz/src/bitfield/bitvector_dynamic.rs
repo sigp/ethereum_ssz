@@ -52,10 +52,10 @@ impl Bitfield<Dynamic> {
         bytes: SmallVec<[u8; SMALLVEC_LEN]>,
         len: usize,
     ) -> Result<Self, Error> {
-        if len != bytes.len() * 8 {
+        if bytes.len().checked_mul(8) != Some(len) {
             return Err(Error::InvalidByteCount {
                 given: len,
-                expected: bytes.len() * 8,
+                expected: bytes.len().saturating_mul(8),
             });
         }
         Self::from_raw_bytes(bytes, len)
@@ -110,7 +110,10 @@ impl Decode for Bitfield<Dynamic> {
             return Err(DecodeError::BytesInvalid("Empty bytes".into()));
         }
 
-        let len = bytes.len() * 8;
+        // On 32-bit targets an input over `usize::MAX / 8` bytes has no `usize` bit count.
+        let len = bytes.len().checked_mul(8).ok_or_else(|| {
+            DecodeError::BytesInvalid("BitVectorDynamic has too many bytes".into())
+        })?;
         Self::from_raw_bytes(bytes.to_smallvec(), len).map_err(|e| {
             DecodeError::BytesInvalid(format!("BitVectorDynamic failed to decode: {:?}", e))
         })

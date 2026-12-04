@@ -77,7 +77,11 @@ impl Bitfield<Progressive> {
     pub fn from_bytes(bytes: SmallVec<[u8; SMALLVEC_LEN]>) -> Result<Self, Error> {
         let bytes_len = bytes.len();
         let mut initial_bitfield: Bitfield<Progressive> = {
-            let num_bits = bytes.len() * 8;
+            // On 32-bit targets an input over `usize::MAX / 8` bytes has no `usize` bit count.
+            let num_bits = bytes_len.checked_mul(8).ok_or(Error::InvalidByteCount {
+                given: bytes_len,
+                expected: usize::MAX / 8,
+            })?;
             Bitfield::from_raw_bytes(bytes, num_bits)?
         };
 
