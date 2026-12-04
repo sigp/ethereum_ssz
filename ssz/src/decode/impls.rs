@@ -440,10 +440,11 @@ impl<T: Decode> Decode for Vec<T> {
         if bytes.is_empty() {
             Ok(vec![])
         } else if T::is_ssz_fixed_len() {
-            bytes
-                .chunks(T::ssz_fixed_len())
-                .map(T::from_ssz_bytes)
-                .collect()
+            let item_len = T::ssz_fixed_len();
+            if item_len == 0 {
+                return Err(DecodeError::ZeroLengthItem);
+            }
+            bytes.chunks(item_len).map(T::from_ssz_bytes).collect()
         } else {
             decode_list_of_variable_length_items(bytes, None)
         }
@@ -459,10 +460,11 @@ impl<T: Decode, const N: usize> Decode for SmallVec<[T; N]> {
         if bytes.is_empty() {
             Ok(SmallVec::new())
         } else if T::is_ssz_fixed_len() {
-            bytes
-                .chunks(T::ssz_fixed_len())
-                .map(T::from_ssz_bytes)
-                .collect()
+            let item_len = T::ssz_fixed_len();
+            if item_len == 0 {
+                return Err(DecodeError::ZeroLengthItem);
+            }
+            bytes.chunks(item_len).map(T::from_ssz_bytes).collect()
         } else {
             decode_list_of_variable_length_items(bytes, None)
         }
@@ -482,8 +484,12 @@ where
         if bytes.is_empty() {
             Ok(Self::from_iter(iter::empty()))
         } else if <(K, V)>::is_ssz_fixed_len() {
+            let item_len = <(K, V)>::ssz_fixed_len();
+            if item_len == 0 {
+                return Err(DecodeError::ZeroLengthItem);
+            }
             bytes
-                .chunks(<(K, V)>::ssz_fixed_len())
+                .chunks(item_len)
                 .map(<(K, V)>::from_ssz_bytes)
                 .collect()
         } else {
@@ -504,10 +510,11 @@ where
         if bytes.is_empty() {
             Ok(Self::from_iter(iter::empty()))
         } else if T::is_ssz_fixed_len() {
-            bytes
-                .chunks(T::ssz_fixed_len())
-                .map(T::from_ssz_bytes)
-                .collect()
+            let item_len = T::ssz_fixed_len();
+            if item_len == 0 {
+                return Err(DecodeError::ZeroLengthItem);
+            }
+            bytes.chunks(item_len).map(T::from_ssz_bytes).collect()
         } else {
             decode_list_of_variable_length_items(bytes, None)
         }
@@ -592,6 +599,26 @@ mod tests {
                 len: 5,
                 expected: 4
             })
+        );
+    }
+
+    #[test]
+    fn zero_length_items() {
+        assert_eq!(
+            <Vec<[u8; 0]>>::from_ssz_bytes(&[0]),
+            Err(DecodeError::ZeroLengthItem)
+        );
+        assert_eq!(
+            <SmallVec<[[u8; 0]; 1]>>::from_ssz_bytes(&[0]),
+            Err(DecodeError::ZeroLengthItem)
+        );
+        assert_eq!(
+            <BTreeMap<[u8; 0], [u8; 0]>>::from_ssz_bytes(&[0]),
+            Err(DecodeError::ZeroLengthItem)
+        );
+        assert_eq!(
+            <BTreeSet<[u8; 0]>>::from_ssz_bytes(&[0]),
+            Err(DecodeError::ZeroLengthItem)
         );
     }
 
