@@ -100,7 +100,14 @@ macro_rules! four_byte_option_impl {
 
                     let index = legacy::read_four_byte_union_selector(index_bytes)?;
                     if index == 0 {
-                        Ok(None)
+                        if value_bytes.is_empty() {
+                            Ok(None)
+                        } else {
+                            Err(DecodeError::InvalidByteLength {
+                                len: value_bytes.len(),
+                                expected: 0,
+                            })
+                        }
                     } else if index == 1 {
                         Ok(Some(<$type as ssz::Decode>::from_ssz_bytes(value_bytes)?))
                     } else {
@@ -145,6 +152,24 @@ mod test {
         let bytes = vec![0, 0, 0, 0];
         assert_eq!(impl_u16::encode::as_ssz_bytes(&item), bytes);
         assert_eq!(impl_u16::decode::from_ssz_bytes(&bytes).unwrap(), None);
+    }
+
+    #[test]
+    fn ssz_decode_none_rejects_trailing_bytes() {
+        assert_eq!(
+            impl_u16::decode::from_ssz_bytes(&[0, 0, 0, 0, 1]),
+            Err(DecodeError::InvalidByteLength {
+                len: 1,
+                expected: 0
+            })
+        );
+        assert_eq!(
+            impl_vec_u16::decode::from_ssz_bytes(&[0, 0, 0, 0, 0, 0]),
+            Err(DecodeError::InvalidByteLength {
+                len: 2,
+                expected: 0
+            })
+        );
     }
 
     #[test]
