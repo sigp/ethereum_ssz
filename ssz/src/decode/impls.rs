@@ -297,6 +297,7 @@ impl Decode for Address {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         let len = bytes.len();
         let expected = <Self as Decode>::ssz_fixed_len();
 
@@ -318,6 +319,7 @@ impl<const N: usize> Decode for FixedBytes<N> {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         if bytes.len() != N {
             return Err(DecodeError::InvalidByteLength {
                 len: bytes.len(),
@@ -342,6 +344,7 @@ impl Decode for Bloom {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         let len = bytes.len();
         let expected = <Self as Decode>::ssz_fixed_len();
 
@@ -382,6 +385,7 @@ impl Decode for Bytes {
 
     #[inline]
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         Ok(bytes.to_vec().into())
     }
 }
@@ -417,6 +421,7 @@ impl<const N: usize> Decode for [u8; N] {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         let len = bytes.len();
         let expected = <Self as Decode>::ssz_fixed_len();
 
@@ -437,6 +442,7 @@ impl<T: Decode> Decode for Vec<T> {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         if bytes.is_empty() {
             Ok(vec![])
         } else if T::is_ssz_fixed_len() {
@@ -456,6 +462,7 @@ impl<T: Decode, const N: usize> Decode for SmallVec<[T; N]> {
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         if bytes.is_empty() {
             Ok(SmallVec::new())
         } else if T::is_ssz_fixed_len() {
@@ -479,6 +486,7 @@ where
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         if bytes.is_empty() {
             Ok(Self::from_iter(iter::empty()))
         } else if <(K, V)>::is_ssz_fixed_len() {
@@ -501,6 +509,7 @@ where
     }
 
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+        check_composite_size(bytes.len())?;
         if bytes.is_empty() {
             Ok(Self::from_iter(iter::empty()))
         } else if T::is_ssz_fixed_len() {
@@ -523,6 +532,8 @@ pub fn decode_list_of_variable_length_items<T: Decode, Container: TryFromIter<T>
     bytes: &[u8],
     max_len: Option<usize>,
 ) -> Result<Container, DecodeError> {
+    check_composite_size(bytes.len())?;
+
     if bytes.is_empty() {
         return Container::try_from_iter(iter::empty()).map_err(|e| {
             DecodeError::BytesInvalid(format!("Error trying to collect empty list: {:?}", e))
