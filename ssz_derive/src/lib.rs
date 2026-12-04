@@ -1233,10 +1233,15 @@ fn ssz_decode_derive_enum_tag(derive_input: &DeriveInput, enum_data: &DataEnum) 
             }
 
             fn from_ssz_bytes(__bytes: &[u8]) -> std::result::Result<Self, ssz::DecodeError> {
-                let byte = __bytes
-                    .first()
-                    .copied()
-                    .ok_or(ssz::DecodeError::OutOfBoundsByte { i: 0 })?;
+                let byte = match __bytes {
+                    [byte] => *byte,
+                    _ => {
+                        return Err(ssz::DecodeError::InvalidByteLength {
+                            len: __bytes.len(),
+                            expected: 1,
+                        })
+                    }
+                };
 
                 match byte {
                     #(

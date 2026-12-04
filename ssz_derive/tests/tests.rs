@@ -143,6 +143,36 @@ fn tag_enum() {
     assert_encode_decode(&TagEnum::C, &[2]);
 }
 
+#[test]
+fn tag_enum_rejects_wrong_length() {
+    assert_eq!(
+        TagEnum::from_ssz_bytes(&[]),
+        Err(DecodeError::InvalidByteLength {
+            len: 0,
+            expected: 1
+        })
+    );
+    assert_eq!(
+        TagEnum::from_ssz_bytes(&[1, 0]),
+        Err(DecodeError::InvalidByteLength {
+            len: 2,
+            expected: 1
+        })
+    );
+    assert_eq!(
+        TagEnum::from_ssz_bytes(&[3]),
+        Err(DecodeError::UnionSelectorInvalid(3))
+    );
+    // The body of a union is the rest of its bytes, so a trailing byte reaches the tag.
+    assert_eq!(
+        <Option<TagEnum>>::from_ssz_bytes(&[1, 0, 0]),
+        Err(DecodeError::InvalidByteLength {
+            len: 2,
+            expected: 1
+        })
+    );
+}
+
 #[derive(PartialEq, Debug, Encode, Decode)]
 #[ssz(enum_behaviour = "union")]
 enum TwoVecUnion {
