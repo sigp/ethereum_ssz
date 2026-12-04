@@ -1073,6 +1073,15 @@ fn ssz_decode_derive_struct(item: &DeriveInput, struct_data: &DataStruct) -> Tok
 
             fn from_ssz_bytes(__bytes: &[u8]) -> std::result::Result<Self, ssz::DecodeError> {
                 if <Self as ssz::Decode>::is_ssz_fixed_len() {
+                    // The bound of `ssz::check_composite_size`, written with items older
+                    // releases of `ssz` export and with no item from the 2021 prelude, so this
+                    // derive works with any of those releases and in every edition.
+                    if <u32 as std::convert::TryFrom<usize>>::try_from(__bytes.len()).is_err() {
+                        return Err(ssz::DecodeError::InvalidByteLength {
+                            len: __bytes.len(),
+                            expected: ssz::MAX_LENGTH_VALUE,
+                        });
+                    }
                     if __bytes.len() != <Self as ssz::Decode>::ssz_fixed_len() {
                         return Err(ssz::DecodeError::InvalidByteLength {
                             len: __bytes.len(),

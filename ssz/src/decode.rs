@@ -10,7 +10,10 @@ pub mod try_from_iter;
 /// Returned when SSZ decoding fails.
 #[derive(Debug, PartialEq, Clone)]
 pub enum DecodeError {
-    /// The bytes supplied were too short to be decoded into the specified type.
+    /// The bytes supplied have a length the specified type does not accept.
+    ///
+    /// `expected` is the length the decoder needed where it failed, or `MAX_LENGTH_VALUE` when the
+    /// encoding has `2^32` bytes or more.
     InvalidByteLength { len: usize, expected: usize },
     /// The given bytes were too short to be read as a length prefix.
     InvalidLengthPrefix { len: usize, expected: usize },
@@ -259,11 +262,43 @@ impl<'a> SszDecoderBuilder<'a> {
 
     /// Finalizes the builder, returning a `SszDecoder` that may be used to instantiate objects.
     pub fn build(mut self) -> Result<SszDecoder<'a>, DecodeError> {
+        check_composite_size(self.bytes.len())?;
         self.finalize()?;
 
         Ok(SszDecoder { items: self.items })
     }
 }
+
+/// Checks that an encoding of `len` bytes is short enough for an SSZ container, list or vector.
+///
+/// SSZ bounds these encodings below `2^32` bytes, so that a four-byte offset can address every byte
+/// ([serialization](https://ethereum.github.io/consensus-specs/ssz/simple-serialize/#serialization)).
+/// Bitfields and unions have no such bound.
+///
+/// The decoders of this crate for lists, sets, maps, byte vectors and byte lists call it before
+/// reading any item, and the code derived for a fixed-size container applies the same bound
+/// before its length check. Tuples and derived variable-size containers check the bound when the
+/// decoder is built: after the errors found while registering their items, and before the checks
+/// of the first offset and of trailing bytes.
+///
+/// ## Errors
+///
+/// Returns `DecodeError::InvalidByteLength { len, expected: MAX_LENGTH_VALUE }` if `len` is
+/// greater than `MAX_LENGTH_VALUE`.
+pub fn check_composite_size(len: usize) -> Result<(), DecodeError> {
+    // The conversion fails exactly when `len > MAX_LENGTH_VALUE`; it never fails on 32-bit targets.
+    if u32::try_from(len).is_err() {
+        Err(DecodeError::InvalidByteLength {
+            len,
+            expected: MAX_LENGTH_VALUE,
+        })
+    } else {
+        Ok(())
+    }
+}
+
+// `check_composite_size` tests against `u32`, which is `MAX_LENGTH_VALUE` for four-byte offsets.
+const _: () = assert!(MAX_LENGTH_VALUE == u32::MAX as usize);
 
 /// Decodes some slices of SSZ into object instances. Should be instantiated using
 /// [`SszDecoderBuilder`](struct.SszDecoderBuilder.html).

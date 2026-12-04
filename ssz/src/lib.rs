@@ -50,8 +50,9 @@ pub use bitfield::{
     BitList, BitVector, Bitfield, BitfieldBehaviour, Error as BitfieldError, Fixed, Variable,
 };
 pub use decode::{
-    impls::decode_list_of_variable_length_items, read_offset, split_union_bytes,
-    try_from_iter::TryFromIter, Decode, DecodeError, SszDecoder, SszDecoderBuilder,
+    check_composite_size, impls::decode_list_of_variable_length_items, read_offset,
+    split_union_bytes, try_from_iter::TryFromIter, Decode, DecodeError, SszDecoder,
+    SszDecoderBuilder,
 };
 pub use encode::{encode_length, Encode, SszEncoder};
 pub use union_selector::UnionSelector;
