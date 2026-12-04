@@ -191,6 +191,17 @@ impl<N: Unsigned + Clone> Bitfield<Variable<N>> {
     /// Returns `None` if `bytes` are not a valid encoding.
     pub fn from_bytes(bytes: SmallVec<[u8; SMALLVEC_LEN]>) -> Result<Self, Error> {
         let bytes_len = bytes.len();
+
+        // At most `max_len` bits and the length bit fit in `max_len / 8 + 1` bytes. Checking this
+        // first also keeps `bytes_len * 8` below from overflowing on 32-bit targets.
+        let max_bytes_len = Self::max_len() / 8 + 1;
+        if bytes_len > max_bytes_len {
+            return Err(Error::InvalidByteCount {
+                given: bytes_len,
+                expected: max_bytes_len,
+            });
+        }
+
         let mut initial_bitfield: Bitfield<Variable<N>> = {
             let num_bits = bytes.len() * 8;
             Bitfield::from_raw_bytes(bytes, num_bits)?
@@ -1069,6 +1080,19 @@ mod bitlist {
     pub type BitList8 = BitList<typenum::U8>;
     pub type BitList16 = BitList<typenum::U16>;
     pub type BitList1024 = BitList<typenum::U1024>;
+
+    #[test]
+    fn decode_rejects_more_bytes_than_the_limit_allows() {
+        // A BitList8 holds at most 8 bits and the length bit: two bytes.
+        assert!(BitList8::from_ssz_bytes(&[0, 0b0000_0001]).is_ok());
+        assert_eq!(
+            BitList8::from_bytes(smallvec![0, 0, 0b0000_0001]),
+            Err(Error::InvalidByteCount {
+                given: 3,
+                expected: 2
+            })
+        );
+    }
 
     #[test]
     fn ssz_encode() {
