@@ -5,7 +5,7 @@ use core::num::NonZeroUsize;
 use itertools::process_results;
 use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet};
-use std::iter::{self, FromIterator};
+use std::iter;
 use std::sync::Arc;
 
 macro_rules! impl_decodable_for_uint {
@@ -478,17 +478,15 @@ where
         false
     }
 
+    /// Only the encoding `as_ssz_bytes` writes is accepted: keys in strictly increasing order.
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        if bytes.is_empty() {
-            Ok(Self::from_iter(iter::empty()))
-        } else if <(K, V)>::is_ssz_fixed_len() {
-            bytes
-                .chunks(<(K, V)>::ssz_fixed_len())
-                .map(<(K, V)>::from_ssz_bytes)
-                .collect()
-        } else {
-            decode_list_of_variable_length_items(bytes, None)
+        let entries = Vec::<(K, V)>::from_ssz_bytes(bytes)?;
+        if entries.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(DecodeError::BytesInvalid(
+                "BTreeMap keys are not strictly increasing".to_string(),
+            ));
         }
+        Ok(entries.into_iter().collect())
     }
 }
 
@@ -500,17 +498,15 @@ where
         false
     }
 
+    /// Only the encoding `as_ssz_bytes` writes is accepted: items in strictly increasing order.
     fn from_ssz_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        if bytes.is_empty() {
-            Ok(Self::from_iter(iter::empty()))
-        } else if T::is_ssz_fixed_len() {
-            bytes
-                .chunks(T::ssz_fixed_len())
-                .map(T::from_ssz_bytes)
-                .collect()
-        } else {
-            decode_list_of_variable_length_items(bytes, None)
+        let items = Vec::<T>::from_ssz_bytes(bytes)?;
+        if items.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(DecodeError::BytesInvalid(
+                "BTreeSet items are not strictly increasing".to_string(),
+            ));
         }
+        Ok(items.into_iter().collect())
     }
 }
 
@@ -593,6 +589,21 @@ mod tests {
                 expected: 4
             })
         );
+    }
+
+    #[test]
+    fn btree_decoding_rejects_unsorted_or_repeated_keys() {
+        let map: BTreeMap<u8, u8> = [(1, 10), (2, 20)].into_iter().collect();
+        assert_eq!(BTreeMap::from_ssz_bytes(&map.as_ssz_bytes()), Ok(map));
+        for entries in [vec![(2u8, 20u8), (1, 10)], vec![(1, 10), (1, 20)]] {
+            assert!(BTreeMap::<u8, u8>::from_ssz_bytes(&entries.as_ssz_bytes()).is_err());
+        }
+
+        let set: BTreeSet<u8> = [1, 2].into_iter().collect();
+        assert_eq!(BTreeSet::from_ssz_bytes(&set.as_ssz_bytes()), Ok(set));
+        for items in [vec![2u8, 1], vec![1, 1]] {
+            assert!(BTreeSet::<u8>::from_ssz_bytes(&items.as_ssz_bytes()).is_err());
+        }
     }
 
     #[test]
