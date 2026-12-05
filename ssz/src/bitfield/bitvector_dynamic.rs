@@ -22,6 +22,13 @@ impl BitfieldBehaviour for Dynamic {}
 impl Bitfield<Dynamic> {
     /// Create a new dynamic bitfield with the given length (all bits false).
     /// Length must be a multiple of 8 bits and greater than 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidByteCount` if the length is 0 or not a multiple of 8.
+    /// The expected length is 8 for a length of 0.
+    /// Otherwise it is the next multiple of 8, or the largest multiple of 8 in `usize` when the
+    /// next one does not fit.
     pub fn new(len: usize) -> Result<Self, Error> {
         if len == 0 {
             return Err(Error::InvalidByteCount {
@@ -32,7 +39,7 @@ impl Bitfield<Dynamic> {
         if !len.is_multiple_of(8) {
             return Err(Error::InvalidByteCount {
                 given: len,
-                expected: (len / 8 + 1) * 8,
+                expected: len.checked_next_multiple_of(8).unwrap_or(len - len % 8),
             });
         }
         Ok(Self {
@@ -473,6 +480,62 @@ mod dynamic_bitfield_tests {
         assert_eq!(bitfield.ssz_bytes_len(), 3);
 
         Ok(())
+    }
+
+    #[test]
+    fn new_rejects_length_without_next_multiple_of_8() {
+        // Invariant: every length that is not a multiple of 8 is rejected before any allocation.
+        //
+        // A length of 0 expects 8 bits.
+        assert_eq!(
+            BitVectorDynamic::new(0),
+            Err(Error::InvalidByteCount {
+                given: 0,
+                expected: 8,
+            })
+        );
+
+        // Ordinary lengths expect the next multiple of 8.
+        assert_eq!(
+            BitVectorDynamic::new(1),
+            Err(Error::InvalidByteCount {
+                given: 1,
+                expected: 8,
+            })
+        );
+        assert_eq!(
+            BitVectorDynamic::new(9),
+            Err(Error::InvalidByteCount {
+                given: 9,
+                expected: 16,
+            })
+        );
+
+        // The largest multiple of 8 in `usize` is `usize::MAX - 7`, since `usize::MAX + 1` is a
+        // power of two of at least 2^16.
+        let largest_multiple = usize::MAX - 7;
+        assert_eq!(largest_multiple % 8, 0);
+
+        // One below that multiple, the next multiple still fits and is the expected length.
+        assert_eq!(
+            BitVectorDynamic::new(largest_multiple - 1),
+            Err(Error::InvalidByteCount {
+                given: largest_multiple - 1,
+                expected: largest_multiple,
+            })
+        );
+
+        // Above it, no multiple of 8 fits in `usize`, so the expected length is the largest one
+        // that does.
+        for len in largest_multiple + 1..=usize::MAX {
+            assert_eq!(
+                BitVectorDynamic::new(len),
+                Err(Error::InvalidByteCount {
+                    given: len,
+                    expected: largest_multiple,
+                })
+            );
+        }
     }
 }
 #[cfg(test)]

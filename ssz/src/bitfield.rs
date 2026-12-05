@@ -255,11 +255,15 @@ impl<N: Unsigned + Clone> Bitfield<Variable<N>> {
     }
 
     /// Returns a new BitList of length M, with the same bits set as `self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidByteCount` if `M < N`; the expected value saturates at `usize::MAX`.
     pub fn resize<M: Unsigned + Clone>(&self) -> Result<Bitfield<Variable<M>>, Error> {
         if N::to_usize() > M::to_usize() {
             return Err(Error::InvalidByteCount {
                 given: M::to_usize(),
-                expected: N::to_usize() + 1,
+                expected: N::to_usize().saturating_add(1),
             });
         }
 
@@ -1587,6 +1591,39 @@ mod bitlist {
 
         // Can't extend a BitList to a smaller BitList
         resized_bit_list.resize::<typenum::U16>().unwrap_err();
+    }
+
+    #[test]
+    fn resize_from_usize_max_capacity_err() {
+        // An ordinary capacity of 1024 shrunk to 16 expects a capacity of 1024 + 1.
+        let bit_list = BitList1024::with_capacity(0).unwrap();
+        assert_eq!(
+            bit_list.resize::<typenum::U16>(),
+            Err(Error::InvalidByteCount {
+                given: 16,
+                expected: 1025,
+            })
+        );
+
+        // Fixture state: a bit list whose type-level capacity is `usize::MAX` on this target.
+        #[cfg(target_pointer_width = "64")]
+        type UsizeMax = typenum::Sub1<typenum::Shleft<typenum::U1, typenum::U64>>;
+        #[cfg(target_pointer_width = "32")]
+        type UsizeMax = typenum::U4294967295;
+        assert_eq!(UsizeMax::to_usize(), usize::MAX);
+
+        // An empty list needs one byte, whatever its capacity.
+        let bit_list = BitList::<UsizeMax>::with_capacity(0).unwrap();
+
+        // Shrinking the capacity to 16 is rejected, and the expected capacity saturates at
+        // `usize::MAX`.
+        assert_eq!(
+            bit_list.resize::<typenum::U16>(),
+            Err(Error::InvalidByteCount {
+                given: 16,
+                expected: usize::MAX,
+            })
+        );
     }
 
     #[test]
