@@ -412,21 +412,46 @@ fn compatible_union_decode_errors() {
 }
 
 #[derive(PartialEq, Debug, Encode, Decode)]
+struct FixedAndVariableFields {
+    a: u8,
+    b: Vec<u8>,
+}
+
+#[derive(PartialEq, Debug, Encode, Decode)]
 #[ssz(enum_behaviour = "compatible_union")]
-enum MixedFixedVariableCompatibleUnion {
+enum FixedAndVariableFieldsCompatibleUnion {
     #[ssz(selector = "1")]
-    A(u8),
+    A(FixedAndVariableFields),
     #[ssz(selector = "2")]
-    B(Vec<u8>),
+    B(FixedAndVariableFields),
 }
 
 #[test]
-fn mixed_fixed_variable_compatible_union() {
-    assert_encode_decode(&MixedFixedVariableCompatibleUnion::A(8), &[1, 8]);
-    assert_encode_decode(&MixedFixedVariableCompatibleUnion::B(vec![]), &[2]);
+fn fixed_and_variable_fields_compatible_union() {
+    // Both options hold one container type, so they are compatible under EIP-8016.
+    // The body has a fixed part, a = 1 byte then offset(b) = 4 bytes, so offset(b) = 5.
+    // The offset counts from the start of the body, not from the selector byte.
+    let empty = FixedAndVariableFields { a: 8, b: vec![] };
+    let two = FixedAndVariableFields {
+        a: 8,
+        b: vec![3, 4],
+    };
+
+    // selector ++ a ++ offset(b) = [1] ++ [8] ++ [5, 0, 0, 0], and b is empty.
     assert_encode_decode(
-        &MixedFixedVariableCompatibleUnion::B(vec![3, 4]),
-        &[2, 3, 4],
+        &FixedAndVariableFieldsCompatibleUnion::A(empty),
+        &[1, 8, 5, 0, 0, 0],
+    );
+    // selector ++ a ++ offset(b) ++ b = [2] ++ [8] ++ [5, 0, 0, 0] ++ [3, 4].
+    assert_encode_decode(
+        &FixedAndVariableFieldsCompatibleUnion::B(two),
+        &[2, 8, 5, 0, 0, 0, 3, 4],
+    );
+
+    // An offset of 6 counts the selector byte, so it skips the first byte of b.
+    assert_eq!(
+        FixedAndVariableFieldsCompatibleUnion::from_ssz_bytes(&[2, 8, 6, 0, 0, 0, 3, 4]),
+        Err(DecodeError::OffsetSkipsVariableBytes(6))
     );
 }
 

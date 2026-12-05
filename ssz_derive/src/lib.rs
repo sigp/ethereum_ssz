@@ -10,6 +10,11 @@
 //! - `#[ssz(enum_behaviour = "union")]`: encodes and decodes an `enum` with a one-byte variant selector.
 //! - `#[ssz(enum_behaviour = "compatible_union")]`: encodes and decodes an `enum` with a one-byte
 //!   variant selector using selectors 1-127 per EIP-8016 for backwards compatible unions.
+//!   This derive only encodes and decodes: it does not check that the options have compatible
+//!   Merkleization, as EIP-8016 requires.
+//!   Deriving `TreeHash` with `#[tree_hash(enum_behaviour = "compatible_union")]` refuses
+//!   incompatible options at compile time, in the `tree_hash` releases that include this check.
+//!   An `enum` that derives only `Encode` and `Decode` must use compatible options.
 //! - `#[ssz(enum_behaviour = "transparent")]`: allows encoding an `enum` by serializing only the
 //!   value whilst ignoring outermost the `enum`.  decodes by attempting to decode each variant
 //!   in order and the first one that is successful is returned.
