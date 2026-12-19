@@ -188,16 +188,22 @@ impl<'a> SszDecoderBuilder<'a> {
     ) -> Result<(), DecodeError> {
         if is_ssz_fixed_len {
             let start = self.items_index;
-            self.items_index += ssz_fixed_len;
+            let end = start
+                .checked_add(ssz_fixed_len)
+                .ok_or(DecodeError::InvalidByteLength {
+                    len: self.bytes.len(),
+                    expected: usize::MAX,
+                })?;
 
-            let slice =
-                self.bytes
-                    .get(start..self.items_index)
-                    .ok_or(DecodeError::InvalidByteLength {
-                        len: self.bytes.len(),
-                        expected: self.items_index,
-                    })?;
+            let slice = self
+                .bytes
+                .get(start..end)
+                .ok_or(DecodeError::InvalidByteLength {
+                    len: self.bytes.len(),
+                    expected: end,
+                })?;
 
+            self.items_index = end;
             self.items.push(slice);
         } else {
             self.offsets.push(Offset {
@@ -372,5 +378,40 @@ fn decode_offset(bytes: &[u8]) -> Result<usize, DecodeError> {
         array.clone_from_slice(bytes);
 
         Ok(u32::from_le_bytes(array) as usize)
+    }
+}
+
+#[cfg(test)]
+mod builder_tests {
+    use super::*;
+
+    #[test]
+    fn register_type_parameterized_overflow_and_state_corruption() {
+        let mut builder = SszDecoderBuilder::new(&[0u8; 4]);
+        builder.register_type_parameterized(true, 1).unwrap();
+
+        assert_eq!(
+            builder.register_type_parameterized(true, usize::MAX),
+            Err(DecodeError::InvalidByteLength {
+                len: 4,
+                expected: usize::MAX,
+            })
+        );
+
+        assert_eq!(
+            builder.register_type_parameterized(true, 10),
+            Err(DecodeError::InvalidByteLength {
+                len: 4,
+                expected: 11,
+            })
+        );
+
+        assert_eq!(
+            builder.register_type_parameterized(false, 4),
+            Err(DecodeError::InvalidLengthPrefix {
+                len: 3,
+                expected: 4,
+            })
+        );
     }
 }
