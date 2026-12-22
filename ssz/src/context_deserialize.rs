@@ -32,12 +32,12 @@ where
     }
 }
 
-impl<'de, C> ContextDeserialize<'de, C> for Bitfield<Progressive> {
+impl<'de, C, N: typenum::Unsigned + Clone> ContextDeserialize<'de, C> for Bitfield<Progressive<N>> {
     fn context_deserialize<D>(deserializer: D, _context: C) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        Bitfield::<Progressive>::deserialize(deserializer)
+        Bitfield::<Progressive<N>>::deserialize(deserializer)
             .map_err(|e| D::Error::custom(format!("{:?}", e)))
     }
 }
