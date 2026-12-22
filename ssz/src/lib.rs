@@ -44,7 +44,7 @@ mod union_selector;
 mod context_deserialize;
 
 pub use bitfield::bitvector_dynamic::{BitVectorDynamic, Dynamic};
-pub use bitfield::progressive::{Progressive, ProgressiveBitList};
+pub use bitfield::progressive::{NoLimit, Progressive, ProgressiveBitList};
 #[doc(hidden)]
 pub use bitfield::{
     BitList, BitVector, Bitfield, BitfieldBehaviour, Error as BitfieldError, Fixed, Variable,

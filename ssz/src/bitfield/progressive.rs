@@ -1,5 +1,5 @@
-//! Provides `Bitfield<Progressive>` (ProgressiveBitList)
-//! for encoding and decoding bitlists that have no capacity limit.
+//! Provides `Bitfield<Progressive<N>>` (ProgressiveBitList)
+//! for encoding and decoding bitlists with an optional length limit.
 use crate::{
     bitfield::{
         bytes_for_bit_len, variable_bitfield_ssz_append, variable_bitfield_ssz_bytes_len, Bitfield,
@@ -12,22 +12,66 @@ use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
 use serde_utils::hex::{encode as hex_encode, PrefixedHexVisitor};
 use smallvec::{smallvec, SmallVec, ToSmallVec};
+use typenum::{Shleft, Sub1, Unsigned, U1, U64};
 
-/// A marker struct used to declare progressive (uncapped) behaviour on a Bitfield.
+/// `u64::MAX` as a [`typenum`] number. A [`ProgressiveBitList`] with this limit has no length
+/// limit.
+pub type NoLimit = Sub1<Shleft<U1, U64>>;
+
+const _: () = assert!(NoLimit::U64 == u64::MAX);
+
+/// A marker struct used to declare progressive behaviour on a Bitfield, with an optional length
+/// limit `N`.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Progressive;
+pub struct Progressive<N = NoLimit> {
+    _phantom: PhantomData<N>,
+}
 
-impl BitfieldBehaviour for Progressive {}
+impl<N: Unsigned + Clone> BitfieldBehaviour for Progressive<N> {}
 
-/// A heap-allocated, ordered, variable-length collection of `bool` values, without a capacity limit.
-pub type ProgressiveBitList = Bitfield<Progressive>;
+/// A heap-allocated, ordered, variable-length collection of `bool` values (EIP-7916).
+///
+/// `N` is a [`typenum`] number. The default, [`NoLimit`], allows any length. Any other value is a
+/// limit, checked whenever a bitlist is created or decoded. The limit does not change the SSZ
+/// encoding or the hash tree root, so you can add or change it on a field without a consensus
+/// change.
+pub type ProgressiveBitList<N = NoLimit> = Bitfield<Progressive<N>>;
 
-impl Bitfield<Progressive> {
+impl<N: Unsigned + Clone> Bitfield<Progressive<N>> {
     /// Instantiate with capacity for `num_bits` boolean values. The length cannot be grown or
     /// shrunk after instantiation.
     ///
     /// All bits are initialized to `false`.
-    pub fn with_capacity(num_bits: usize) -> Self {
+    ///
+    /// Returns `Err` if `num_bits` exceeds the limit `N`.
+    pub fn with_capacity(num_bits: usize) -> Result<Self, Error> {
+        Self::check_len(num_bits)?;
+        Ok(Self::zeroed(num_bits))
+    }
+
+    /// Returns the length limit, or `None` if there is no limit (`N = NoLimit`).
+    pub fn max_len() -> Option<usize> {
+        if N::to_u64() == u64::MAX {
+            None
+        } else {
+            // A limit that does not fit in `usize` cannot be reached.
+            Some(usize::try_from(N::to_u64()).unwrap_or(usize::MAX))
+        }
+    }
+
+    /// Returns `Err` if a bitlist of `len` bits would exceed the limit `N`.
+    fn check_len(len: usize) -> Result<(), Error> {
+        match Self::max_len() {
+            Some(max_len) if len > max_len => Err(Error::OutOfBounds {
+                i: len,
+                len: max_len,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// A bitlist of `num_bits` `false` bits, without checking the limit.
+    fn zeroed(num_bits: usize) -> Self {
         Self {
             bytes: smallvec![0; bytes_for_bit_len(num_bits)],
             len: num_bits,
@@ -44,8 +88,9 @@ impl Bitfield<Progressive> {
     /// ```
     /// use ssz::ProgressiveBitList;
     /// use smallvec::SmallVec;
+    /// use typenum;
     ///
-    /// let b = ProgressiveBitList::with_capacity(4);
+    /// let b = ProgressiveBitList::<typenum::U8>::with_capacity(4).unwrap();
     ///
     /// assert_eq!(b.into_bytes(), SmallVec::from_buf([0b0001_0000]));
     /// ```
@@ -55,7 +100,7 @@ impl Bitfield<Progressive> {
 
         bytes.resize(bytes_for_bit_len(len + 1), 0);
 
-        let mut bitfield: Bitfield<Progressive> = Bitfield::from_raw_bytes(bytes, len + 1)
+        let mut bitfield: Bitfield<Progressive<N>> = Bitfield::from_raw_bytes(bytes, len + 1)
             .unwrap_or_else(|_| {
                 unreachable!(
                     "Bitfield with {} bytes must have enough capacity for {} bits.",
@@ -73,10 +118,10 @@ impl Bitfield<Progressive> {
     /// Instantiates a new instance from `bytes`. Consumes the same format that `self.into_bytes()`
     /// produces (SSZ).
     ///
-    /// Returns `Err` if `bytes` are not a valid encoding.
+    /// Returns `Err` if `bytes` are not a valid encoding, or encode more than `N` bits.
     pub fn from_bytes(bytes: SmallVec<[u8; SMALLVEC_LEN]>) -> Result<Self, Error> {
         let bytes_len = bytes.len();
-        let mut initial_bitfield: Bitfield<Progressive> = {
+        let mut initial_bitfield: Bitfield<Progressive<N>> = {
             let num_bits = bytes.len() * 8;
             Bitfield::from_raw_bytes(bytes, num_bits)?
         };
@@ -92,6 +137,7 @@ impl Bitfield<Progressive> {
                 expected: len / 8 + 1,
             });
         }
+        Self::check_len(len)?;
 
         initial_bitfield
             .set(len, false)
@@ -109,7 +155,8 @@ impl Bitfield<Progressive> {
     /// Return a new ProgressiveBitList with length equal to the shorter of the two inputs.
     pub fn intersection(&self, other: &Self) -> Self {
         let min_len = std::cmp::min(self.len(), other.len());
-        let mut result = Self::with_capacity(min_len);
+        // Not longer than `self`, so within the limit.
+        let mut result = Self::zeroed(min_len);
         // Bitwise-and the bytes together, starting from the left of each vector. This takes care
         // of masking out any entries beyond `min_len` as well, assuming the bitfield doesn't
         // contain any set bits beyond its length.
@@ -124,7 +171,8 @@ impl Bitfield<Progressive> {
     /// Return a new ProgressiveBitList with length equal to the longer of the two inputs.
     pub fn union(&self, other: &Self) -> Self {
         let max_len = std::cmp::max(self.len(), other.len());
-        let mut result = Self::with_capacity(max_len);
+        // As long as `self` or `other`, so within the limit.
+        let mut result = Self::zeroed(max_len);
         for i in 0..result.bytes.len() {
             result.bytes[i] =
                 self.bytes.get(i).copied().unwrap_or(0) | other.bytes.get(i).copied().unwrap_or(0);
@@ -133,7 +181,7 @@ impl Bitfield<Progressive> {
     }
 }
 
-impl Encode for Bitfield<Progressive> {
+impl<N: Unsigned + Clone> Encode for Bitfield<Progressive<N>> {
     fn is_ssz_fixed_len() -> bool {
         false
     }
@@ -147,7 +195,7 @@ impl Encode for Bitfield<Progressive> {
     }
 }
 
-impl Decode for Bitfield<Progressive> {
+impl<N: Unsigned + Clone> Decode for Bitfield<Progressive<N>> {
     fn is_ssz_fixed_len() -> bool {
         false
     }
@@ -159,7 +207,7 @@ impl Decode for Bitfield<Progressive> {
     }
 }
 
-impl Serialize for Bitfield<Progressive> {
+impl<N: Unsigned + Clone> Serialize for Bitfield<Progressive<N>> {
     /// Serde serialization is compliant with the Ethereum YAML test format.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -169,7 +217,7 @@ impl Serialize for Bitfield<Progressive> {
     }
 }
 
-impl<'de> Deserialize<'de> for Bitfield<Progressive> {
+impl<'de, N: Unsigned + Clone> Deserialize<'de> for Bitfield<Progressive<N>> {
     /// Serde serialization is compliant with the Ethereum YAML test format.
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -182,12 +230,13 @@ impl<'de> Deserialize<'de> for Bitfield<Progressive> {
 }
 
 #[cfg(feature = "arbitrary")]
-impl arbitrary::Arbitrary<'_> for Bitfield<Progressive> {
+impl<N: Unsigned + Clone> arbitrary::Arbitrary<'_> for Bitfield<Progressive<N>> {
     fn arbitrary(u: &mut arbitrary::Unstructured<'_>) -> arbitrary::Result<Self> {
-        // Pick a reasonable maximum bit length for testing.
+        // Pick a reasonable maximum bit length for testing, within the limit.
         const MAX_BITS: usize = 512 * 8;
+        let max_bits = Self::max_len().map_or(MAX_BITS, |max_len| max_len.min(MAX_BITS));
 
-        let len = u.int_in_range(0..=MAX_BITS)?;
+        let len = u.int_in_range(0..=max_bits)?;
         // The encoding requires len data bits + 1 length bit.
         let num_bytes = bytes_for_bit_len(len + 1);
         let mut vec = smallvec![0u8; num_bytes];
@@ -205,44 +254,50 @@ impl arbitrary::Arbitrary<'_> for Bitfield<Progressive> {
 #[cfg(test)]
 mod progressive_bitlist {
     use super::*;
-    use crate::ProgressiveBitList;
+    use typenum::{U0, U8};
+
+    /// The unlimited bitlist, so test calls need no type annotations.
+    type ProgressiveBitList = crate::ProgressiveBitList;
+    type ProgressiveBitList8 = crate::ProgressiveBitList<U8>;
 
     #[test]
     fn ssz_encode() {
         assert_eq!(
-            ProgressiveBitList::with_capacity(0).as_ssz_bytes(),
+            ProgressiveBitList::with_capacity(0).unwrap().as_ssz_bytes(),
             vec![0b0000_0001],
         );
 
         assert_eq!(
-            ProgressiveBitList::with_capacity(1).as_ssz_bytes(),
+            ProgressiveBitList::with_capacity(1).unwrap().as_ssz_bytes(),
             vec![0b0000_0010],
         );
 
         assert_eq!(
-            ProgressiveBitList::with_capacity(8).as_ssz_bytes(),
+            ProgressiveBitList::with_capacity(8).unwrap().as_ssz_bytes(),
             vec![0b0000_0000, 0b0000_0001],
         );
 
         assert_eq!(
-            ProgressiveBitList::with_capacity(7).as_ssz_bytes(),
+            ProgressiveBitList::with_capacity(7).unwrap().as_ssz_bytes(),
             vec![0b1000_0000]
         );
 
-        let mut b = ProgressiveBitList::with_capacity(8);
+        let mut b = ProgressiveBitList::with_capacity(8).unwrap();
         for i in 0..8 {
             b.set(i, true).unwrap();
         }
         assert_eq!(b.as_ssz_bytes(), vec![255, 0b0000_0001]);
 
-        let mut b = ProgressiveBitList::with_capacity(8);
+        let mut b = ProgressiveBitList::with_capacity(8).unwrap();
         for i in 0..4 {
             b.set(i, true).unwrap();
         }
         assert_eq!(b.as_ssz_bytes(), vec![0b0000_1111, 0b0000_0001]);
 
         assert_eq!(
-            ProgressiveBitList::with_capacity(16).as_ssz_bytes(),
+            ProgressiveBitList::with_capacity(16)
+                .unwrap()
+                .as_ssz_bytes(),
             vec![0b0000_0000, 0b0000_0000, 0b0000_0001]
         );
     }
@@ -272,18 +327,18 @@ mod progressive_bitlist {
 
     #[test]
     fn ssz_round_trip() {
-        assert_round_trip(ProgressiveBitList::with_capacity(0));
+        assert_round_trip(ProgressiveBitList::with_capacity(0).unwrap());
 
         for i in 0..17 {
-            assert_round_trip(ProgressiveBitList::with_capacity(i));
+            assert_round_trip(ProgressiveBitList::with_capacity(i).unwrap());
         }
 
-        let mut b = ProgressiveBitList::with_capacity(1);
+        let mut b = ProgressiveBitList::with_capacity(1).unwrap();
         b.set(0, true).unwrap();
         assert_round_trip(b);
 
         for i in 0..16 {
-            let mut b = ProgressiveBitList::with_capacity(i);
+            let mut b = ProgressiveBitList::with_capacity(i).unwrap();
             for j in 0..i {
                 if j % 2 == 0 {
                     b.set(j, true).unwrap();
@@ -291,7 +346,7 @@ mod progressive_bitlist {
             }
             assert_round_trip(b);
 
-            let mut b = ProgressiveBitList::with_capacity(i);
+            let mut b = ProgressiveBitList::with_capacity(i).unwrap();
             for j in 0..i {
                 b.set(j, true).unwrap();
             }
@@ -382,7 +437,7 @@ mod progressive_bitlist {
     }
 
     fn test_set_unset(num_bits: usize) {
-        let mut bitfield = ProgressiveBitList::with_capacity(num_bits);
+        let mut bitfield = ProgressiveBitList::with_capacity(num_bits).unwrap();
 
         for i in 0..=num_bits {
             if i < num_bits {
@@ -404,7 +459,7 @@ mod progressive_bitlist {
 
     fn test_bytes_round_trip(num_bits: usize) {
         for i in 0..num_bits {
-            let mut bitfield = ProgressiveBitList::with_capacity(num_bits);
+            let mut bitfield = ProgressiveBitList::with_capacity(num_bits).unwrap();
             bitfield.set(i, true).unwrap();
 
             let bytes = bitfield.clone().into_raw_bytes();
@@ -438,7 +493,7 @@ mod progressive_bitlist {
 
     #[test]
     fn into_raw_bytes() {
-        let mut bitfield = ProgressiveBitList::with_capacity(9);
+        let mut bitfield = ProgressiveBitList::with_capacity(9).unwrap();
         bitfield.set(0, true).unwrap();
         assert_eq!(
             bitfield.clone().into_raw_bytes(),
@@ -489,7 +544,9 @@ mod progressive_bitlist {
     #[test]
     fn highest_set_bit() {
         assert_eq!(
-            ProgressiveBitList::with_capacity(16).highest_set_bit(),
+            ProgressiveBitList::with_capacity(16)
+                .unwrap()
+                .highest_set_bit(),
             None
         );
 
@@ -677,7 +734,7 @@ mod progressive_bitlist {
 
     #[test]
     fn iter() {
-        let mut bitfield = ProgressiveBitList::with_capacity(9);
+        let mut bitfield = ProgressiveBitList::with_capacity(9).unwrap();
         bitfield.set(2, true).unwrap();
         bitfield.set(8, true).unwrap();
 
@@ -690,7 +747,7 @@ mod progressive_bitlist {
     #[test]
     fn ssz_bytes_len() {
         for i in 0..64 {
-            let mut bitfield = ProgressiveBitList::with_capacity(i);
+            let mut bitfield = ProgressiveBitList::with_capacity(i).unwrap();
             for j in 0..i {
                 bitfield.set(j, true).expect("should set bit in bounds");
             }
@@ -708,7 +765,7 @@ mod progressive_bitlist {
     #[test]
     fn serde_json_round_trip() {
         // Empty bitlist encodes to the single length byte "0x01".
-        let empty = ProgressiveBitList::with_capacity(0);
+        let empty = ProgressiveBitList::with_capacity(0).unwrap();
         let json = serde_json::to_string(&empty).unwrap();
         assert_eq!(json, "\"0x01\"");
         assert_eq!(
@@ -717,7 +774,7 @@ mod progressive_bitlist {
         );
 
         // A multi-byte case.
-        let mut b = ProgressiveBitList::with_capacity(8);
+        let mut b = ProgressiveBitList::with_capacity(8).unwrap();
         for i in 0..8 {
             b.set(i, true).unwrap();
         }
@@ -790,7 +847,7 @@ mod progressive_bitlist {
     fn context_deserialize_matches_serde() {
         use context_deserialize::ContextDeserialize;
 
-        let mut bitlist = ProgressiveBitList::with_capacity(8);
+        let mut bitlist = ProgressiveBitList::with_capacity(8).unwrap();
         for i in 0..8 {
             bitlist.set(i, true).unwrap();
         }
@@ -801,5 +858,98 @@ mod progressive_bitlist {
         let decoded = ProgressiveBitList::context_deserialize(&mut deserializer, ()).unwrap();
 
         assert_eq!(decoded, bitlist);
+    }
+
+    #[test]
+    fn no_limit_is_u64_max() {
+        assert_eq!(NoLimit::to_u64(), u64::MAX);
+        assert_eq!(ProgressiveBitList::max_len(), None);
+        assert_eq!(ProgressiveBitList8::max_len(), Some(8));
+        assert_eq!(crate::ProgressiveBitList::<U0>::max_len(), Some(0));
+    }
+
+    #[test]
+    fn limit_bounds_with_capacity() {
+        for i in 0..=8 {
+            assert_eq!(ProgressiveBitList8::with_capacity(i).unwrap().len(), i);
+        }
+        assert_eq!(
+            ProgressiveBitList8::with_capacity(9),
+            Err(Error::OutOfBounds { i: 9, len: 8 })
+        );
+        assert!(crate::ProgressiveBitList::<U0>::with_capacity(0).is_ok());
+        assert!(crate::ProgressiveBitList::<U0>::with_capacity(1).is_err());
+    }
+
+    #[test]
+    fn limit_bounds_ssz_decode() {
+        // 8 data bits, then the length bit.
+        let at_limit = [0b1111_1111, 0b0000_0001];
+        // 9 data bits, then the length bit.
+        let over_limit = [0b1111_1111, 0b0000_0011];
+
+        let decoded = ProgressiveBitList8::from_ssz_bytes(&at_limit).unwrap();
+        assert_eq!(decoded.len(), 8);
+        assert_eq!(decoded.as_ssz_bytes(), at_limit);
+        assert!(ProgressiveBitList8::from_ssz_bytes(&over_limit).is_err());
+
+        // The unlimited bitlist decodes both.
+        assert!(ProgressiveBitList::from_ssz_bytes(&at_limit).is_ok());
+        assert_eq!(
+            ProgressiveBitList::from_ssz_bytes(&over_limit)
+                .unwrap()
+                .len(),
+            9
+        );
+    }
+
+    #[test]
+    fn limit_does_not_change_encoding() {
+        let mut limited = ProgressiveBitList8::with_capacity(5).unwrap();
+        let mut unlimited = ProgressiveBitList::with_capacity(5).unwrap();
+        for i in [0, 2, 4] {
+            limited.set(i, true).unwrap();
+            unlimited.set(i, true).unwrap();
+        }
+        assert_eq!(limited.as_ssz_bytes(), unlimited.as_ssz_bytes());
+    }
+
+    #[test]
+    fn limit_bounds_json_deserialize() {
+        let over_limit =
+            serde_json::to_string(&ProgressiveBitList::with_capacity(9).unwrap()).unwrap();
+        assert!(serde_json::from_str::<ProgressiveBitList8>(&over_limit).is_err());
+
+        let at_limit =
+            serde_json::to_string(&ProgressiveBitList::with_capacity(8).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ProgressiveBitList8>(&at_limit)
+                .unwrap()
+                .len(),
+            8
+        );
+    }
+
+    #[test]
+    fn limited_union_and_intersection_stay_within_limit() {
+        let a = ProgressiveBitList8::with_capacity(8).unwrap();
+        let b = ProgressiveBitList8::with_capacity(3).unwrap();
+        assert_eq!(a.union(&b).len(), 8);
+        assert_eq!(a.intersection(&b).len(), 3);
+    }
+
+    #[cfg(feature = "arbitrary")]
+    #[test]
+    fn limit_bounds_arbitrary() {
+        use arbitrary::{Arbitrary, Unstructured};
+
+        let data = [0xff; 4096];
+        let mut u = Unstructured::new(&data);
+        for _ in 0..32 {
+            let Ok(bitlist) = ProgressiveBitList8::arbitrary(&mut u) else {
+                break;
+            };
+            assert!(bitlist.len() <= 8);
+        }
     }
 }
