@@ -12,11 +12,31 @@ use serde::de::{Deserialize, Deserializer};
 use serde::ser::{Serialize, Serializer};
 use serde_utils::hex::{encode as hex_encode, PrefixedHexVisitor};
 use smallvec::{smallvec, SmallVec, ToSmallVec};
-use typenum::{Shleft, Sub1, Unsigned, U1, U64};
+use typenum::Unsigned;
+
+/// Expands to the [`typenum`] number with the given binary digits, most significant first.
+/// For example, `uint!(1 0 1)` is `U5`.
+///
+/// These literals compile much faster than numbers built with type-level arithmetic.
+macro_rules! uint {
+    // Wrap the number so far in one `UInt<_, B0>` or `UInt<_, B1>` per digit.
+    (@wrap $acc:ty;) => { $acc };
+    (@wrap $acc:ty; 0 $($rest:tt)*) => {
+        uint!(@wrap typenum::UInt<$acc, typenum::B0>; $($rest)*)
+    };
+    (@wrap $acc:ty; 1 $($rest:tt)*) => {
+        uint!(@wrap typenum::UInt<$acc, typenum::B1>; $($rest)*)
+    };
+    // The first digit must be 1, because typenum numbers have no leading zeros.
+    (1 $($rest:tt)*) => { uint!(@wrap typenum::UInt<typenum::UTerm, typenum::B1>; $($rest)*) };
+}
 
 /// `u64::MAX` as a [`typenum`] number. A [`ProgressiveBitList`] with this limit has no length
 /// limit.
-pub type NoLimit = Sub1<Shleft<U1, U64>>;
+pub type NoLimit = uint!(
+    1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1
+    1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1  1 1 1 1 1 1 1 1
+);
 
 const _: () = assert!(NoLimit::U64 == u64::MAX);
 
@@ -68,6 +88,14 @@ impl<N: Unsigned + Clone> Bitfield<Progressive<N>> {
             }),
             _ => Ok(()),
         }
+    }
+
+    /// Returns a new bitlist with the same length as `self`, with all bits set to `false`.
+    ///
+    /// Compared to `with_capacity`, this is infallible.
+    pub fn clone_zeroed(&self) -> Self {
+        // As long as `self`, so within the limit.
+        Self::zeroed(self.len())
     }
 
     /// A bitlist of `num_bits` `false` bits, without checking the limit.
@@ -945,11 +973,230 @@ mod progressive_bitlist {
 
         let data = [0xff; 4096];
         let mut u = Unstructured::new(&data);
+        // `Unstructured` keeps returning `Ok` after the data runs out, so an `Err` here means the
+        // `arbitrary` impl made an over-limit length.
         for _ in 0..32 {
-            let Ok(bitlist) = ProgressiveBitList8::arbitrary(&mut u) else {
-                break;
-            };
+            let bitlist = ProgressiveBitList8::arbitrary(&mut u).unwrap();
             assert!(bitlist.len() <= 8);
+        }
+    }
+
+    #[test]
+    fn uint_macro_reads_binary_digits() {
+        use typenum::{U1, U5, U6};
+        let _: PhantomData<U1> = PhantomData::<uint!(1)>;
+        let _: PhantomData<U5> = PhantomData::<uint!(1 0 1)>;
+        let _: PhantomData<U6> = PhantomData::<uint!(1 1 0)>;
+    }
+
+    #[test]
+    fn no_limit_matches_typenum_arithmetic() {
+        use typenum::{Double, Sub1, U9223372036854775808};
+        // Compiles only if the literal is the exact type that typenum arithmetic produces.
+        let _: PhantomData<NoLimit> = PhantomData::<Sub1<Double<U9223372036854775808>>>;
+    }
+
+    #[test]
+    fn clone_zeroed() {
+        let mut bitlist = ProgressiveBitList8::with_capacity(8).unwrap();
+        bitlist.set(0, true).unwrap();
+        bitlist.set(7, true).unwrap();
+        let zeroed = bitlist.clone_zeroed();
+        assert_eq!(zeroed.len(), 8);
+        assert!(zeroed.is_zero());
+
+        let empty = crate::ProgressiveBitList::<U0>::with_capacity(0).unwrap();
+        assert!(empty.clone_zeroed().is_empty());
+
+        let mut unlimited = ProgressiveBitList::with_capacity(100).unwrap();
+        unlimited.set(99, true).unwrap();
+        let zeroed = unlimited.clone_zeroed();
+        assert_eq!(zeroed.len(), 100);
+        assert!(zeroed.is_zero());
+    }
+
+    #[test]
+    fn into_bytes_adds_length_bit() {
+        let mut bitlist = ProgressiveBitList8::with_capacity(4).unwrap();
+        assert_eq!(bitlist.clone().into_bytes().as_slice(), [0b0001_0000]);
+        bitlist.set(0, true).unwrap();
+        bitlist.set(3, true).unwrap();
+        assert_eq!(bitlist.clone().into_bytes().as_slice(), [0b0001_1001]);
+
+        let full = ProgressiveBitList8::from_bytes(smallvec![0xff, 0b0000_0001]).unwrap();
+        assert_eq!(full.into_bytes().as_slice(), [0xff, 0b0000_0001]);
+    }
+
+    #[test]
+    fn is_not_ssz_fixed_len() {
+        assert!(!<ProgressiveBitList as Encode>::is_ssz_fixed_len());
+        assert!(!<ProgressiveBitList as Decode>::is_ssz_fixed_len());
+        assert!(!<ProgressiveBitList8 as Encode>::is_ssz_fixed_len());
+        assert!(!<ProgressiveBitList8 as Decode>::is_ssz_fixed_len());
+    }
+
+    #[test]
+    fn limit_bounds_from_bytes() {
+        assert_eq!(
+            ProgressiveBitList8::from_bytes(smallvec![0xff, 0b0000_0011]),
+            Err(Error::OutOfBounds { i: 9, len: 8 })
+        );
+        assert_eq!(
+            crate::ProgressiveBitList::<U0>::from_bytes(smallvec![0b0000_0010]),
+            Err(Error::OutOfBounds { i: 1, len: 0 })
+        );
+    }
+
+    #[cfg(feature = "context_deserialize")]
+    #[test]
+    fn limit_bounds_context_deserialize() {
+        use context_deserialize::ContextDeserialize;
+
+        let over_limit = serde_json::Value::String("0xff03".to_string());
+        assert!(ProgressiveBitList8::context_deserialize(over_limit, ()).is_err());
+
+        let at_limit = serde_json::Value::String("0xff01".to_string());
+        let decoded = ProgressiveBitList8::context_deserialize(at_limit, ()).unwrap();
+        assert_eq!(decoded.len(), 8);
+    }
+}
+
+/// Property tests for `ProgressiveBitList`, with and without a limit.
+#[cfg(test)]
+mod progressive_bitlist_proptest {
+    use super::*;
+    use proptest::prelude::*;
+    use typenum::U64;
+
+    type Unlimited = crate::ProgressiveBitList;
+    type Limited = crate::ProgressiveBitList<U64>;
+    const LIMIT: usize = 64;
+
+    /// Builds a bitlist with the given bits.
+    fn build<N: Unsigned + Clone>(bits: &[bool]) -> Result<Bitfield<Progressive<N>>, Error> {
+        let mut bitlist = Bitfield::<Progressive<N>>::with_capacity(bits.len())?;
+        for (i, bit) in bits.iter().enumerate() {
+            bitlist.set(i, *bit)?;
+        }
+        Ok(bitlist)
+    }
+
+    fn bits_of<N: Unsigned + Clone>(bitlist: &Bitfield<Progressive<N>>) -> Vec<bool> {
+        bitlist.iter().collect()
+    }
+
+    proptest! {
+        #[test]
+        fn with_capacity_respects_limit(len in 0..=LIMIT * 4) {
+            prop_assert_eq!(Limited::with_capacity(len).is_ok(), len <= LIMIT);
+            prop_assert!(Unlimited::with_capacity(len).is_ok());
+        }
+
+        #[test]
+        fn ssz_round_trip_unlimited(bits in prop::collection::vec(any::<bool>(), 0..2048)) {
+            let bitlist = build::<NoLimit>(&bits).unwrap();
+            let bytes = bitlist.as_ssz_bytes();
+            prop_assert_eq!(bytes.len(), bitlist.ssz_bytes_len());
+            let decoded = Unlimited::from_ssz_bytes(&bytes).unwrap();
+            prop_assert_eq!(bits_of(&decoded), bits);
+            prop_assert_eq!(decoded, bitlist);
+        }
+
+        #[test]
+        fn ssz_round_trip_limited(bits in prop::collection::vec(any::<bool>(), 0..=LIMIT)) {
+            let bitlist = build::<U64>(&bits).unwrap();
+            let decoded = Limited::from_ssz_bytes(&bitlist.as_ssz_bytes()).unwrap();
+            prop_assert_eq!(bits_of(&decoded), bits);
+            prop_assert_eq!(decoded, bitlist);
+        }
+
+        #[test]
+        fn limit_does_not_change_encoding(bits in prop::collection::vec(any::<bool>(), 0..=LIMIT)) {
+            let limited = build::<U64>(&bits).unwrap();
+            let unlimited = build::<NoLimit>(&bits).unwrap();
+            prop_assert_eq!(limited.as_ssz_bytes(), unlimited.as_ssz_bytes());
+            prop_assert_eq!(limited.clone().into_bytes(), unlimited.clone().into_bytes());
+            prop_assert_eq!(
+                serde_json::to_string(&limited).unwrap(),
+                serde_json::to_string(&unlimited).unwrap()
+            );
+        }
+
+        /// The limited decoders accept a valid encoding if and only if it is within the limit.
+        #[test]
+        fn decode_respects_limit(bits in prop::collection::vec(any::<bool>(), 0..=LIMIT * 4)) {
+            let within = bits.len() <= LIMIT;
+            let unlimited = build::<NoLimit>(&bits).unwrap();
+
+            let ssz = unlimited.as_ssz_bytes();
+            let decoded = Limited::from_ssz_bytes(&ssz);
+            prop_assert_eq!(decoded.is_ok(), within);
+            if let Ok(decoded) = decoded {
+                prop_assert_eq!(decoded.as_ssz_bytes(), ssz);
+            }
+
+            let raw = unlimited.clone().into_bytes();
+            prop_assert_eq!(Limited::from_bytes(raw).is_ok(), within);
+
+            let json = serde_json::to_string(&unlimited).unwrap();
+            prop_assert_eq!(serde_json::from_str::<Limited>(&json).is_ok(), within);
+        }
+
+        /// Any bytes either fail to decode, or decode to a bitlist within the limit that
+        /// encodes back to the same bytes.
+        #[test]
+        fn decode_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..=LIMIT / 4)) {
+            if let Ok(decoded) = Limited::from_ssz_bytes(&bytes) {
+                prop_assert!(decoded.len() <= LIMIT);
+                prop_assert_eq!(decoded.as_ssz_bytes(), bytes.clone());
+            }
+            if let Ok(decoded) = Unlimited::from_ssz_bytes(&bytes) {
+                prop_assert_eq!(decoded.as_ssz_bytes(), bytes);
+            }
+        }
+
+        #[test]
+        fn json_round_trip(bits in prop::collection::vec(any::<bool>(), 0..=LIMIT)) {
+            let bitlist = build::<U64>(&bits).unwrap();
+            let json = serde_json::to_string(&bitlist).unwrap();
+            prop_assert_eq!(serde_json::from_str::<Limited>(&json).unwrap(), bitlist);
+        }
+
+        #[test]
+        fn union_and_intersection(
+            a in prop::collection::vec(any::<bool>(), 0..=LIMIT),
+            b in prop::collection::vec(any::<bool>(), 0..=LIMIT),
+        ) {
+            let la = build::<U64>(&a).unwrap();
+            let lb = build::<U64>(&b).unwrap();
+
+            let union = la.union(&lb);
+            prop_assert_eq!(union.len(), a.len().max(b.len()));
+            for i in 0..union.len() {
+                let expected = a.get(i).copied().unwrap_or(false) || b.get(i).copied().unwrap_or(false);
+                prop_assert_eq!(union.get(i).unwrap(), expected);
+            }
+
+            let intersection = la.intersection(&lb);
+            prop_assert_eq!(intersection.len(), a.len().min(b.len()));
+            for i in 0..intersection.len() {
+                prop_assert_eq!(intersection.get(i).unwrap(), a[i] && b[i]);
+            }
+
+            // Both results are within the limit, so they survive a limited decode.
+            prop_assert_eq!(Limited::from_ssz_bytes(&union.as_ssz_bytes()).unwrap(), union);
+            prop_assert_eq!(
+                Limited::from_ssz_bytes(&intersection.as_ssz_bytes()).unwrap(),
+                intersection
+            );
+        }
+
+        #[test]
+        fn clone_zeroed_keeps_length(bits in prop::collection::vec(any::<bool>(), 0..=LIMIT)) {
+            let bitlist = build::<U64>(&bits).unwrap();
+            let zeroed = bitlist.clone_zeroed();
+            prop_assert_eq!(zeroed.len(), bits.len());
+            prop_assert!(zeroed.is_zero());
         }
     }
 }

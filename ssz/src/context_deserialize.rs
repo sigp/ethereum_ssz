@@ -32,7 +32,10 @@ where
     }
 }
 
-impl<'de, C, N: typenum::Unsigned + Clone> ContextDeserialize<'de, C> for Bitfield<Progressive<N>> {
+impl<'de, C, N> ContextDeserialize<'de, C> for Bitfield<Progressive<N>>
+where
+    N: Unsigned + Clone,
+{
     fn context_deserialize<D>(deserializer: D, _context: C) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
